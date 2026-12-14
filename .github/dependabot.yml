@@ -4,13 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3        # let brand-new releases settle; security updates are not delayed
     commit-message:
       prefix: "deps(pip)"
+    groups:
+      dev-tools:
+        patterns: ["pytest", "ruff", "zizmor"]
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "deps(docker)"
 
@@ -18,5 +25,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "deps(actions)"
+    groups:
+      actions:
+        patterns: ["*"]

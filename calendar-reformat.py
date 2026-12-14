@@ -35,7 +35,7 @@ import os
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -126,8 +126,11 @@ def _absolutize_alarms(comp, start_utc, end_utc):
         related = str(trig.params.get("RELATED", "START")).upper()
         anchor = end_utc if related == "END" else start_utc
         del alarm["TRIGGER"]
-        alarm.add("TRIGGER", anchor + trig.dt,  # absolute DATE-TIME (UTC)
-                  parameters={"VALUE": "DATE-TIME"})
+        alarm.add(
+            "TRIGGER",
+            anchor + trig.dt,  # absolute DATE-TIME (UTC)
+            parameters={"VALUE": "DATE-TIME"},
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -143,8 +146,9 @@ def banner_event(ev, tz, show_time=True):
 
     first_day = start.date()
     # Exclusive end date: include the end date unless the shift ends at midnight.
-    last_exclusive = end.date() if end == _local_midnight(end.date(), tz) \
-        else end.date() + timedelta(days=1)
+    last_exclusive = (
+        end.date() if end == _local_midnight(end.date(), tz) else end.date() + timedelta(days=1)
+    )
 
     p = _clone(ev)
     p.add("DTSTART", first_day)
@@ -152,7 +156,7 @@ def banner_event(ev, tz, show_time=True):
     _set(p, "TRANSP", "TRANSPARENT")
     if show_time and start != _local_midnight(start.date(), tz):
         _set(p, "SUMMARY", f"{ev.get('SUMMARY', '')}, {_fmt_time(start)}")
-    _absolutize_alarms(p, start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+    _absolutize_alarms(p, start.astimezone(UTC), end.astimezone(UTC))
     return [p]
 
 
@@ -177,8 +181,8 @@ def split_event(ev, tz):
 
     if not start_is_midnight:
         p = _clone(ev, "start", include_alarms=not pieces)
-        p.add("DTSTART", start.astimezone(timezone.utc))
-        p.add("DTEND", first_midnight.astimezone(timezone.utc))
+        p.add("DTSTART", start.astimezone(UTC))
+        p.add("DTEND", first_midnight.astimezone(UTC))
         pieces.append(p)
 
     if mid_start < mid_end:
@@ -190,8 +194,8 @@ def split_event(ev, tz):
 
     if not end_is_midnight:
         p = _clone(ev, "end", include_alarms=not pieces)
-        p.add("DTSTART", last_midnight.astimezone(timezone.utc))
-        p.add("DTEND", end.astimezone(timezone.utc))
+        p.add("DTSTART", last_midnight.astimezone(UTC))
+        p.add("DTEND", end.astimezone(UTC))
         pieces.append(p)
 
     return pieces or [ev]
@@ -207,8 +211,7 @@ def transform(ics_bytes, tz, cal_name=None, mode="banner", show_time=True):
 
     for comp in src.subcomponents:
         if comp.name == "VEVENT":
-            pieces = split_event(comp, tz) if mode == "split" \
-                else banner_event(comp, tz, show_time)
+            pieces = split_event(comp, tz) if mode == "split" else banner_event(comp, tz, show_time)
             for piece in pieces:
                 out.add_component(piece)
         else:
@@ -222,7 +225,7 @@ def transform(ics_bytes, tz, cal_name=None, mode="banner", show_time=True):
 class FeedCache:
     def __init__(self, url, ttl, transform_fn):
         if url.lower().startswith("webcal://"):
-            url = "https://" + url[len("webcal://"):]
+            url = "https://" + url[len("webcal://") :]
         self.url = url
         self.ttl = ttl
         self.transform_fn = transform_fn
@@ -258,8 +261,7 @@ def make_handler(cache, api_key):
         sys_version = ""
 
         def log_message(self, fmt, *args):  # strip query strings (API key)
-            LOG.info("%s %s %s", self.address_string(),
-                     self.command, urlparse(self.path).path)
+            LOG.info("%s %s %s", self.address_string(), self.command, urlparse(self.path).path)
 
         def _send(self, code, body, ctype="text/plain; charset=utf-8"):
             self.send_response(code)
@@ -284,7 +286,7 @@ def make_handler(cache, api_key):
                     return self._send(403, b"forbidden\n")
             try:
                 body = cache.get()
-            except Exception:
+            except Exception:  # noqa: BLE001 - any upstream/parse failure maps to 502
                 return self._send(502, b"upstream unavailable\n")
             self._send(200, body, "text/calendar; charset=utf-8")
 
@@ -294,8 +296,9 @@ def make_handler(cache, api_key):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
-                        format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(message)s"
+    )
     source = os.environ.get("SOURCE_URL", "").strip()
     if not source:
         LOG.error("SOURCE_URL is required")
