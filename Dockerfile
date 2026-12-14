@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 LABEL org.opencontainers.image.source="https://github.com/trevnologies/calendar-reformat" \
       org.opencontainers.image.description="iCal proxy that reformats long multi-day events into all-day banners for iOS Calendar"
