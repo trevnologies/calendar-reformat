@@ -45,6 +45,27 @@ services:
 
 Images are built for `linux/amd64`, `linux/arm64` and `linux/arm/v7`.
 
+## Development
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+python -m pytest
+ruff check . && ruff format --check .
+```
+
+To change dependencies, edit `requirements.in` / `requirements-dev.in` and recompile with hashes, e.g. `uv pip compile requirements.in --generate-hashes --universal -o requirements.txt`.
+
+## CI
+
+Every push and pull request runs:
+
+1. **Lint:** ruff (lint + format) and zizmor (GitHub Actions security audit).
+2. **Unit tests:** pytest on the same Python version as the Dockerfile's base image.
+3. **Image:** Trivy Dockerfile misconfiguration scan, image build, Trivy vulnerability scan, and a container smoke test that runs the fixture feed through the real image with production hardening flags (read-only, no capabilities), checks the output, auth and routing, verifies it runs as non-root without pip, and confirms the API key never reaches the logs.
+
+Images are only published from `main` after all of that passes.
+
 ## Supply chain
 
 - Python dependencies are pinned with hashes (`requirements.txt`, compiled from `requirements.in`) and installed with `--require-hashes`.
@@ -52,3 +73,4 @@ Images are built for `linux/amd64`, `linux/arm64` and `linux/arm/v7`.
 - CI scans every build with Trivy and fails on fixable HIGH/CRITICAL findings.
 - A weekly scheduled rebuild picks up base-image and Debian security fixes even when nothing in the repo changed.
 - GitHub Actions are pinned to commit SHAs.
+- Dependabot waits 3 days before proposing brand-new releases (security updates are not delayed).

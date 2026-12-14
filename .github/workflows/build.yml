@@ -11,12 +11,83 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE: ghcr.io/trevnologies/calendar-reformat
 
 jobs:
-  build:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Python version from Dockerfile
+        id: py
+        run: |
+          version="$(sed -nE 's/^FROM python:([0-9]+\.[0-9]+)-slim.*/\1/p' Dockerfile)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.py.outputs.version }}
+          allow-prereleases: true
+
+      - name: Install tools (hash-pinned)
+        run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format
+        run: ruff format --check .
+
+      - name: Audit workflows (zizmor)
+        run: zizmor --offline --format=github .github/workflows
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Python version from Dockerfile
+        id: py
+        run: |
+          version="$(sed -nE 's/^FROM python:([0-9]+\.[0-9]+)-slim.*/\1/p' Dockerfile)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.py.outputs.version }}
+          allow-prereleases: true
+
+      - name: Install dependencies (hash-pinned)
+        run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest
+
+  image:
+    name: Build, scan, smoke test, publish
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -32,22 +103,76 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build image for scanning
+      - name: Scan Dockerfile for misconfigurations
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Build image for testing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           pull: true
           no-cache: ${{ github.event_name == 'schedule' }}
           load: true
-          tags: calendar-reformat:scan
+          tags: calendar-reformat:test
 
       - name: Scan image (fail on fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: calendar-reformat:scan
+          image-ref: calendar-reformat:test
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Smoke test container
+        env:
+          SMOKE_KEY: smoke-test-key
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            -v "$PWD/tests/fixtures:/fixtures:ro" \
+            -e SOURCE_URL=file:///fixtures/sample.ics \
+            -e API_KEY="$SMOKE_KEY" \
+            -p 127.0.0.1:18080:8080 \
+            calendar-reformat:test
+
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/healthz
+
+          curl -fsS "http://127.0.0.1:18080/calendar.ics?key=$SMOKE_KEY" -o out.ics
+          grep -qF 'DTSTART;VALUE=DATE:20261207' out.ics
+          grep -qF 'DTEND;VALUE=DATE:20261215' out.ics
+          grep -qF 'SUMMARY:On Call - Example Team - Primary\, 9am' out.ics
+          grep -qF 'TRIGGER;VALUE=DATE-TIME:20261207T164500Z' out.ics
+          echo "feed reformatted correctly"
+
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/calendar.ics?key=wrong')" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/calendar.ics')" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/nope')" = 404
+          echo "auth and routing OK"
+
+          test "$(docker inspect -f '{{.Config.User}}' calendar-reformat:test)" = 10001
+          if docker exec smoke python -c 'import pip' 2>/dev/null; then
+            echo "pip should not be present in the runtime image"; exit 1
+          fi
+          if docker logs smoke 2>&1 | grep -qF "$SMOKE_KEY"; then
+            echo "API key leaked into logs"; exit 1
+          fi
+          echo "hardening checks OK"
+
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs smoke 2>&1 || true
+          docker rm -f smoke >/dev/null 2>&1 || true
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
